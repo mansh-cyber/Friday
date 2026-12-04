@@ -25,7 +25,10 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
-
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 private const val API_URL = "http://127.0.0.1:8000"
 //private const val API_URL = "http://192.168.1.40:8000"
 
@@ -52,9 +55,17 @@ class MainActivity : ComponentActivity() {
                         null,
                         "friday_reply"
                     )
-                }
+                },
+                autoStartVoice =
+                    intent?.action == WakeWordService.ACTION_WAKE_WORD_DETECTED
             )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        recreate()
     }
 
     fun handleLocalCommand(command: String): String? {
@@ -129,7 +140,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FridayApp(
     activity: MainActivity,
-    speak: (String) -> Unit
+    speak: (String) -> Unit,
+    autoStartVoice: Boolean = false
 ) {
 
     var message by remember { mutableStateOf("") }
@@ -142,6 +154,26 @@ fun FridayApp(
 
     val scope = rememberCoroutineScope()
 
+    val wakePermissionLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) { permissions ->
+
+            val micGranted =
+                permissions[Manifest.permission.RECORD_AUDIO] == true
+
+            val notificationGranted =
+                Build.VERSION.SDK_INT < 33 ||
+                        permissions[Manifest.permission.POST_NOTIFICATIONS] == true
+
+            if (micGranted && notificationGranted) {
+                ContextCompat.startForegroundService(
+                    activity,
+                    Intent(activity, WakeWordService::class.java)
+                )
+            }
+        }
+
     val voiceLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -152,6 +184,35 @@ fun FridayApp(
 
         if (!spoken.isNullOrBlank()) {
             message = spoken
+        }
+    }
+
+    fun enableWakeWord() {
+
+        val requiredPermissions = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+
+            if (Build.VERSION.SDK_INT >= 33) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        val allGranted = requiredPermissions.all {
+            ContextCompat.checkSelfPermission(
+                activity,
+                it
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+
+        if (allGranted) {
+            ContextCompat.startForegroundService(
+                activity,
+                Intent(activity, WakeWordService::class.java)
+            )
+        } else {
+            wakePermissionLauncher.launch(
+                requiredPermissions.toTypedArray()
+            )
         }
     }
 
@@ -171,6 +232,12 @@ fun FridayApp(
             messages = messages + (
                     "Friday" to "Speech recognition is unavailable."
                     )
+        }
+    }
+
+    LaunchedEffect(autoStartVoice) {
+        if (autoStartVoice) {
+            startVoiceInput()
         }
     }
 
@@ -273,6 +340,12 @@ fun FridayApp(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Button(
+                        onClick = { enableWakeWord() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Enable Hey Friday – Background")
+                    }
 
                     Button(
                         onClick = { startVoiceInput() },
