@@ -25,6 +25,8 @@ import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import android.content.ComponentName
+import android.service.voice.VoiceInteractionService
 
 class WakeWordService : Service() {
 
@@ -111,6 +113,7 @@ class WakeWordService : Service() {
             var spotter: KeywordSpotter? = null
             var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
             var recorder: AudioRecord? = null
+			var wakeDetected = false
 
             try {
                 // Yahan explicit permission check add karein taaki Lint error khatam ho jaye
@@ -231,17 +234,20 @@ class WakeWordService : Service() {
                         val detected =
                             spotter.getResult(stream).keyword
 
-                        if (detected.isNotBlank()) {
-
-                            running.set(false)
-                            spotter.reset(stream)
-
-                            mainHandler.post {
-                                onWakeWordDetected()
+                       val normalized = detected
+                            .uppercase()
+                            .replace("_", " ")
+                            .trim()
+							
+							if (
+                                normalized.contains("HEY") &&
+                                normalized.contains("FRIDAY")
+                            ) {
+                                wakeDetected = true
+                                running.set(false)
+                                spotter.reset(stream)
+                                break
                             }
-
-                            break
-                        }
                     }
                 }
 
@@ -272,46 +278,74 @@ class WakeWordService : Service() {
 
                 audioRecord = null
                 stream?.release()
+				if (wakeDetected) {
+                    mainHandler.post {
+                        onWakeWordDetected()
+                    }
+                }
             }
         }
     }
 
     private fun onWakeWordDetected() {
 
-        val openFriday = Intent(
-            this,
-            MainActivity::class.java
-        ).apply {
-            action = ACTION_WAKE_WORD_DETECTED
-            flags =
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-
-        val openPendingIntent = PendingIntent.getActivity(
-            this,
-            10,
-            openFriday,
-            PendingIntent.FLAG_UPDATE_CURRENT or
-                    PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(
-            this,
-            CHANNEL_ID
-        )
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Friday heard you!")
-            .setContentText("Tap to give Friday your command.")
-            .setContentIntent(openPendingIntent)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .build()
-
         stopForeground(STOP_FOREGROUND_REMOVE)
 
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, notification)
+        val assistantComponent = ComponentName(
+            this,
+            FridayVoiceInteractionService::class.java
+        )
+
+        val isFridayDefaultAssistant =
+            VoiceInteractionService.isActiveService(
+                this,
+                assistantComponent
+            )
+
+        if (isFridayDefaultAssistant) {
+
+            val intent = Intent(
+                FridayVoiceInteractionService.ACTION_WAKE_WORD
+            ).setPackage(packageName)
+
+            sendBroadcast(intent)
+
+        } else {
+
+            val openFriday = Intent(
+                this,
+                MainActivity::class.java
+            ).apply {
+                flags =
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                10,
+                openFriday,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notification = NotificationCompat.Builder(
+                this,
+                CHANNEL_ID
+            )
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("Friday heard you!")
+                .setContentText(
+                    "Set Friday as your default assistant to activate hands-free."
+                )
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .build()
+
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, notification)
+        }
 
         stopSelf()
     }
