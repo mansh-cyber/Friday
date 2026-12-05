@@ -456,7 +456,7 @@ suspend fun askFriday(question: String): String {
 
     return withContext(Dispatchers.IO) {
 
-        val connection = URL("$API_URL/chat")
+        val connection = URL("$API_URL/agent")
             .openConnection() as HttpURLConnection
 
         try {

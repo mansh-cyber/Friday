@@ -233,6 +233,12 @@ class WakeWordService : Service() {
 
                         val detected =
                             spotter.getResult(stream).keyword
+                        if (detected.isNotBlank()) {
+                            android.util.Log.d(
+                                "FridayWakeWord",
+                                "KWS detected keyword: $detected"
+                            )
+                        }
 
                        val normalized = detected
                             .uppercase()
@@ -289,64 +295,18 @@ class WakeWordService : Service() {
 
     private fun onWakeWordDetected() {
 
-        stopForeground(STOP_FOREGROUND_REMOVE)
-
-        val assistantComponent = ComponentName(
-            this,
-            FridayVoiceInteractionService::class.java
+        android.util.Log.d(
+            "FridayWakeWord",
+            "HEY FRIDAY DETECTED"
         )
 
-        val isFridayDefaultAssistant =
-            VoiceInteractionService.isActiveService(
-                this,
-                assistantComponent
-            )
+        val wakeIntent = Intent(
+            FridayVoiceInteractionService.ACTION_WAKE_WORD
+        ).setPackage(packageName)
 
-        if (isFridayDefaultAssistant) {
+        sendBroadcast(wakeIntent)
 
-            val intent = Intent(
-                FridayVoiceInteractionService.ACTION_WAKE_WORD
-            ).setPackage(packageName)
-
-            sendBroadcast(intent)
-
-        } else {
-
-            val openFriday = Intent(
-                this,
-                MainActivity::class.java
-            ).apply {
-                flags =
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                10,
-                openFriday,
-                PendingIntent.FLAG_UPDATE_CURRENT or
-                    PendingIntent.FLAG_IMMUTABLE
-            )
-
-            val notification = NotificationCompat.Builder(
-                this,
-                CHANNEL_ID
-            )
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("Friday heard you!")
-                .setContentText(
-                    "Set Friday as your default assistant to activate hands-free."
-                )
-                .setContentIntent(pendingIntent)
-                .setAutoCancel(true)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .build()
-
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, notification)
-        }
-
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 

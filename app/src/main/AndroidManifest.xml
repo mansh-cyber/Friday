@@ -28,6 +28,18 @@
         android:theme="@style/Theme.Friday"
         android:usesCleartextTraffic="true">
 
+        <service
+            android:name=".FridayRecognitionService"
+            android:label="Friday Speech Recognition"
+            android:permission="android.permission.BIND_SPEECH_RECOGNITION"
+            android:exported="true">
+
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+
+        </service>
+
 		<service
             android:name=".WakeWordService"
             android:exported="false"

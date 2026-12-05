@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -51,7 +50,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 
-private const val FRIDAY_API_URL = "http://127.0.0.1:8000/chat"
+private const val FRIDAY_API_URL = "http://127.0.0.1:8000/agent"
+//private const val FRIDAY_API_URL = "http://192.168.1.37/chat"
 
 class FridayVoiceInteractionSession(
     private val appContext: Context
@@ -61,7 +61,9 @@ class FridayVoiceInteractionSession(
 
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
+    @Volatile
     private var requestConnection: HttpURLConnection? = null
+    @Volatile
     private var requestThread: Thread? = null
 
     private var transcript by mutableStateOf("")
@@ -110,6 +112,7 @@ class FridayVoiceInteractionSession(
         }
 
         view.setViewTreeLifecycleOwner(owner)
+        owner.create()
         owner.resume()
 
         view.setContent {
@@ -360,6 +363,9 @@ class FridayVoiceInteractionSession(
         requestConnection?.disconnect()
         requestThread?.interrupt()
 
+        requestConnection = null
+        requestThread = null
+
         status = "Stopped"
     }
 
@@ -369,6 +375,7 @@ class FridayVoiceInteractionSession(
     }
 
     override fun onHide() {
+        owner.pause()
         stopEverything()
         super.onHide()
     }
@@ -387,17 +394,52 @@ class FridayVoiceInteractionSession(
 }
 
 private class SessionOwner : LifecycleOwner {
+
     private val registry = LifecycleRegistry(this)
 
     override val lifecycle: Lifecycle
         get() = registry
 
+    fun create() {
+        registry.handleLifecycleEvent(
+            Lifecycle.Event.ON_CREATE
+        )
+    }
+
     fun resume() {
-        registry.currentState = Lifecycle.State.RESUMED
+        registry.handleLifecycleEvent(
+            Lifecycle.Event.ON_START
+        )
+
+        registry.handleLifecycleEvent(
+            Lifecycle.Event.ON_RESUME
+        )
+    }
+
+    fun pause() {
+        if (registry.currentState.isAtLeast(
+                Lifecycle.State.RESUMED
+            )
+        ) {
+            registry.handleLifecycleEvent(
+                Lifecycle.Event.ON_PAUSE
+            )
+        }
+
+        if (registry.currentState.isAtLeast(
+                Lifecycle.State.STARTED
+            )
+        ) {
+            registry.handleLifecycleEvent(
+                Lifecycle.Event.ON_STOP
+            )
+        }
     }
 
     fun destroy() {
-        registry.currentState = Lifecycle.State.DESTROYED
+        registry.handleLifecycleEvent(
+            Lifecycle.Event.ON_DESTROY
+        )
     }
 }
 
