@@ -1,7 +1,9 @@
 package com.friday.ai
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -37,9 +39,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -142,12 +144,26 @@ class FridayVoiceInteractionSession(
             try {
                 stopRecognitionOnly()
 
-                if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+                val hasMicPermission = ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+
+                if (!hasMicPermission) {
+                    status = "Microphone permission needed"
+                    answer = "Please open the Friday app and grant Microphone permission."
+                    return@post
+                }
+
+                val hasRecognizer = SpeechRecognizer.isRecognitionAvailable(appContext) ||
+                    AssistantHelper.findExternalRecognitionService(appContext) != null
+
+                if (!hasRecognizer) {
                     status = "Speech recognition unavailable"
                     return@post
                 }
 
-                val speech = SpeechRecognizer.createSpeechRecognizer(appContext)
+                val speech = AssistantHelper.createSpeechRecognizerAvoidingSelf(appContext)
                 recognizer = speech
 
                 speech.setRecognitionListener(

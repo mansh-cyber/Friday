@@ -2,5 +2,7 @@
 <voice-interaction-service
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:sessionService="com.friday.ai.FridayVoiceInteractionSessionService"
+    android:recognitionService="com.friday.ai.FridayRecognitionService"
+    android:settingsActivity="com.friday.ai.MainActivity"
     android:supportsAssist="true"
-    android:supportsLaunchVoiceAssistFromKeyguard="false" />
+    android:supportsLaunchVoiceAssistFromKeyguard="true" />

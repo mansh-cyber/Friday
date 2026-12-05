@@ -28,13 +28,25 @@ import java.util.Locale
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.ui.Alignment
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+
 private const val API_URL = "http://127.0.0.1:8000"
 //private const val API_URL = "http://192.168.1.40:8000"
 
 class MainActivity : ComponentActivity() {
 
     private var tts: TextToSpeech? = null
+    private var voiceTriggerCount by mutableIntStateOf(0)
+
+    private fun isAssistTrigger(intent: Intent?): Boolean {
+        val action = intent?.action
+        return action == WakeWordService.ACTION_WAKE_WORD_DETECTED ||
+            action == Intent.ACTION_ASSIST
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,6 +55,10 @@ class MainActivity : ComponentActivity() {
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.forLanguageTag("en-IN")
             }
+        }
+
+        if (isAssistTrigger(intent)) {
+            voiceTriggerCount++
         }
 
         setContent {
@@ -56,8 +72,7 @@ class MainActivity : ComponentActivity() {
                         "friday_reply"
                     )
                 },
-                autoStartVoice =
-                    intent?.action == WakeWordService.ACTION_WAKE_WORD_DETECTED
+                voiceTriggerCount = voiceTriggerCount
             )
         }
     }
@@ -65,7 +80,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        recreate()
+        if (isAssistTrigger(intent)) {
+            voiceTriggerCount++
+        }
     }
 
     fun handleLocalCommand(command: String): String? {
@@ -141,7 +158,7 @@ class MainActivity : ComponentActivity() {
 fun FridayApp(
     activity: MainActivity,
     speak: (String) -> Unit,
-    autoStartVoice: Boolean = false
+    voiceTriggerCount: Int = 0
 ) {
 
     var message by remember { mutableStateOf("") }
@@ -151,6 +168,23 @@ fun FridayApp(
     }
 
     var loading by remember { mutableStateOf(false) }
+
+    var isDefaultAssistant by remember {
+        mutableStateOf(AssistantHelper.isDefaultAssistant(activity))
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isDefaultAssistant = AssistantHelper.isDefaultAssistant(activity)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val scope = rememberCoroutineScope()
 
@@ -235,8 +269,8 @@ fun FridayApp(
         }
     }
 
-    LaunchedEffect(autoStartVoice) {
-        if (autoStartVoice) {
+    LaunchedEffect(voiceTriggerCount) {
+        if (voiceTriggerCount > 0) {
             startVoiceInput()
         }
     }
@@ -287,7 +321,56 @@ fun FridayApp(
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
+
+                Card(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Default Digital Assistant",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Text(
+                                text = if (isDefaultAssistant) {
+                                    "Friday is active as your assistant"
+                                } else {
+                                    "Set Friday in Android Default Apps"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isDefaultAssistant) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+
+                        Spacer(Modifier.width(8.dp))
+
+                        Button(
+                            onClick = {
+                                val opened = AssistantHelper.openDefaultAssistantSettings(activity)
+                                if (!opened) {
+                                    messages = messages + (
+                                        "Friday" to "Open Settings > Apps > Default apps > Digital assistant app and choose Friday."
+                                    )
+                                }
+                            }
+                        ) {
+                            Text(if (isDefaultAssistant) "Settings" else "Set Default")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
 
                 Column(
                     modifier = Modifier
@@ -336,17 +419,19 @@ fun FridayApp(
 
                 Spacer(Modifier.height(8.dp))
 
+                Button(
+                    onClick = { enableWakeWord() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Enable Hey Friday – Background")
+                }
+
+                Spacer(Modifier.height(8.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = { enableWakeWord() },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Enable Hey Friday – Background")
-                    }
-
                     Button(
                         onClick = { startVoiceInput() },
                         modifier = Modifier.weight(1f)

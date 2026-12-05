@@ -27,12 +27,12 @@
         android:label="Friday"
         android:theme="@style/Theme.Friday"
         android:usesCleartextTraffic="true">
-		
+
 		<service
             android:name=".WakeWordService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
-			
+
         <service
             android:name=".FridayVoiceInteractionService"
             android:label="Friday"
@@ -48,7 +48,7 @@
                 android:name="android.voice_interaction"
                 android:resource="@xml/voice_interaction" />
         </service>
-		
+
 		<service
             android:name=".FridayVoiceInteractionSessionService"
             android:label="Friday Session"
@@ -60,7 +60,7 @@
                 <action android:name="android.service.voice.VoiceInteractionSessionService" />
             </intent-filter>
         </service>
-    
+
 
         <activity
             android:name=".MainActivity"

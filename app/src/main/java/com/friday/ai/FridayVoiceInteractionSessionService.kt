@@ -7,7 +7,7 @@ import android.service.voice.VoiceInteractionSessionService
 class FridayVoiceInteractionSessionService :
     VoiceInteractionSessionService() {
 
-    override fun onNewSession(args: Bundle): VoiceInteractionSession {
+    override fun onNewSession(args: Bundle?): VoiceInteractionSession {
         return FridayVoiceInteractionSession(this)
     }
 }
