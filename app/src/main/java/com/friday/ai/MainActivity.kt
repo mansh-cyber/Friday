@@ -1,51 +1,85 @@
-
 package com.friday.ai
 
-//import android.app.Activity
-import android.provider.AlarmClock
-import android.content.Intent
-import android.os.Bundle
-import android.speech.RecognizerIntent
-import android.speech.tts.TextToSpeech
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.Locale
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
+import android.provider.AlarmClock
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
 
-private const val API_URL = "http://127.0.0.1:8000"
-//private const val API_URL = "http://192.168.1.40:8000"
+private const val TAG = "MainActivity"
+
+// Production ke liye HTTPS URL aur API Key use karein (dono files mein same rakhein)
+//private const val FRIDAY_API_URL = "https://your-production-domain.com"
+//private const val FRIDAY_API_URL = "http://127.0.0.1:8000/agent"
+//private const val FRIDAY_API_KEY = ""
+private const val TTS_SAFE_CHUNK_SIZE = 3500
+
+data class ChatMessage(
+    val id: Long = System.nanoTime(),
+    val sender: String,
+    val text: String
+)
 
 class MainActivity : ComponentActivity() {
 
     private var tts: TextToSpeech? = null
+    private var ttsReady = false
     private var voiceTriggerCount by mutableIntStateOf(0)
 
     private fun isAssistTrigger(intent: Intent?): Boolean {
-        val action = intent?.action
-        return action == WakeWordService.ACTION_WAKE_WORD_DETECTED ||
-            action == Intent.ACTION_ASSIST
+        return intent?.action == Intent.ACTION_ASSIST
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,7 +87,14 @@ class MainActivity : ComponentActivity() {
 
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.forLanguageTag("en-IN")
+                val engine = tts ?: return@TextToSpeech
+                val hindiResult = engine.setLanguage(Locale.forLanguageTag("hi-IN"))
+                if (hindiResult == TextToSpeech.LANG_MISSING_DATA ||
+                    hindiResult == TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    engine.setLanguage(Locale.forLanguageTag("en-IN"))
+                }
+                ttsReady = true
             }
         }
 
@@ -64,14 +105,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             FridayApp(
                 activity = this,
-                speak = { text ->
-                    tts?.speak(
-                        text,
-                        TextToSpeech.QUEUE_FLUSH,
-                        null,
-                        "friday_reply"
-                    )
-                },
+                speak = { text -> speakTextSafely(text) },
+                stopSpeaking = { tts?.stop() },
                 voiceTriggerCount = voiceTriggerCount
             )
         }
@@ -85,19 +120,52 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    fun handleLocalCommand(command: String): String? {
+    private fun speakTextSafely(text: String) {
+        if (!ttsReady || text.isBlank() || isFinishing || isDestroyed) return
+        val engine = tts ?: return
 
+        val maxLen = minOf(TextToSpeech.getMaxSpeechInputLength(), TTS_SAFE_CHUNK_SIZE)
+        val chunks = splitTextIntoChunks(text, maxLen)
+
+        for (index in chunks.indices) {
+            val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            engine.speak(chunks[index], queueMode, null, "friday_reply_$index")
+        }
+    }
+
+    private fun splitTextIntoChunks(text: String, maxChunkSize: Int): List<String> {
+        if (text.length <= maxChunkSize) return listOf(text)
+
+        val chunks = ArrayList<String>()
+        var start = 0
+        while (start < text.length) {
+            var end = (start + maxChunkSize).coerceAtMost(text.length)
+            if (end < text.length) {
+                val lastPeriod = text.lastIndexOf('.', end)
+                val lastSpace = text.lastIndexOf(' ', end)
+                end = when {
+                    lastPeriod > start -> lastPeriod + 1
+                    lastSpace > start -> lastSpace
+                    else -> end
+                }
+            }
+            val piece = text.substring(start, end).trim()
+            if (piece.isNotEmpty()) {
+                chunks.add(piece)
+            }
+            start = end
+        }
+        return chunks
+    }
+
+    fun handleLocalCommand(command: String): String? {
         val text = command.trim().lowercase(Locale.ROOT)
 
-        // Example: alarm 07:30
-        val alarmMatch = Regex(
-            """^(?:set\s+)?alarm\s+(\d{1,2}):(\d{2})$"""
-        ).find(text)
-
+        // Example: alarm 07:30 or set alarm 7:30
+        val alarmMatch = Regex("""^(?:set\s+)?alarm\s+(\d{1,2}):(\d{2})$""").find(text)
         if (alarmMatch != null) {
-
-            val hour = alarmMatch.groupValues[1].toInt()
-            val minute = alarmMatch.groupValues[2].toInt()
+            val hour = alarmMatch.groupValues[1].toIntOrNull() ?: -1
+            val minute = alarmMatch.groupValues[2].toIntOrNull() ?: -1
 
             if (hour !in 0..23 || minute !in 0..59) {
                 return "Please provide a valid time."
@@ -110,13 +178,17 @@ class MainActivity : ComponentActivity() {
                 putExtra(AlarmClock.EXTRA_MESSAGE, "Friday Alarm")
             }
 
-
-            if (intent.resolveActivity(packageManager) != null) {
-                startActivity(intent)
-                return "Opening alarm setup for %02d:%02d".format(hour, minute)
+            return try {
+                if (intent.resolveActivity(packageManager) != null) {
+                    startActivity(intent)
+                    String.format(Locale.US, "Setting alarm for %02d:%02d", hour, minute)
+                } else {
+                    "No compatible alarm application found."
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to set alarm", e)
+                "Unable to open the alarm app."
             }
-
-            return "No compatible alarm application found."
         }
 
         val apps = mapOf(
@@ -126,30 +198,38 @@ class MainActivity : ComponentActivity() {
         )
 
         if (text.startsWith("open ")) {
-
             val appName = text.removePrefix("open ").trim()
             val packageName = apps[appName]
 
             if (packageName != null) {
-                val launchIntent =
-                    packageManager.getLaunchIntentForPackage(packageName)
-
-                if (launchIntent != null) {
-                    startActivity(launchIntent)
-                    return "Opening $appName."
+                val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+                return if (launchIntent != null) {
+                    try {
+                        startActivity(launchIntent)
+                        "Opening $appName."
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to launch $appName", e)
+                        "Could not open $appName."
+                    }
+                } else {
+                    "$appName is not installed."
                 }
-
-                return "$appName is not installed."
             }
         }
 
         return null
     }
 
+    override fun onPause() {
+        tts?.stop()
+        super.onPause()
+    }
+
     override fun onDestroy() {
         tts?.stop()
         tts?.shutdown()
         tts = null
+        ttsReady = false
         super.onDestroy()
     }
 }
@@ -158,22 +238,27 @@ class MainActivity : ComponentActivity() {
 fun FridayApp(
     activity: MainActivity,
     speak: (String) -> Unit,
+    stopSpeaking: () -> Unit,
     voiceTriggerCount: Int = 0
 ) {
-
     var message by remember { mutableStateOf("") }
-
-    var messages by remember {
-        mutableStateOf(listOf<Pair<String, String>>())
-    }
-
+    var messages by remember { mutableStateOf(listOf<ChatMessage>()) }
     var loading by remember { mutableStateOf(false) }
-
     var isDefaultAssistant by remember {
         mutableStateOf(AssistantHelper.isDefaultAssistant(activity))
     }
 
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Naya message aane par list automatically neeche scroll hogi
+    LaunchedEffect(messages.size, loading) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -186,71 +271,86 @@ fun FridayApp(
         }
     }
 
-    val scope = rememberCoroutineScope()
+    fun startWakeWordServiceSafely() {
+        val micGranted = ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
 
-    val wakePermissionLauncher =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestMultiplePermissions()
-        ) { permissions ->
+        if (!micGranted) return
 
-            val micGranted =
-                permissions[Manifest.permission.RECORD_AUDIO] == true
-
-            val notificationGranted =
-                Build.VERSION.SDK_INT < 33 ||
-                        permissions[Manifest.permission.POST_NOTIFICATIONS] == true
-
-            if (micGranted && notificationGranted) {
-                ContextCompat.startForegroundService(
-                    activity,
-                    Intent(activity, WakeWordService::class.java)
-                )
-            }
-        }
-
-    val voiceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-
-        val spoken = result.data
-            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            ?.firstOrNull()
-
-        if (!spoken.isNullOrBlank()) {
-            message = spoken
-        }
-    }
-
-    fun enableWakeWord() {
-
-        val requiredPermissions = buildList {
-            add(Manifest.permission.RECORD_AUDIO)
-
-            if (Build.VERSION.SDK_INT >= 33) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-
-        val allGranted = requiredPermissions.all {
-            ContextCompat.checkSelfPermission(
-                activity,
-                it
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-
-        if (allGranted) {
+        try {
             ContextCompat.startForegroundService(
                 activity,
                 Intent(activity, WakeWordService::class.java)
             )
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not start WakeWordService", e)
+        }
+    }
+    fun sendMessage(overrideQuestion: String? = null) {
+        val question = (overrideQuestion ?: message).trim()
+        if (question.isEmpty() || loading) return
+        stopSpeaking()
+        messages = messages + ChatMessage(sender = "You", text = question)
+        if (overrideQuestion == null) {
+            message = ""
+        }
+        loading = true
+        scope.launch {
+            val localResult = activity.handleLocalCommand(question)
+            val answer = localResult ?: try {
+                askFriday(question)
+            } catch (e: Exception) {
+                Log.e(TAG, "Backend request error", e)
+                "I couldn't reach Friday right now. Please check your connection and try again."
+            }
+            messages = messages + ChatMessage(sender = "Friday", text = answer)
+            loading = false
+            speak(answer)
+        }
+    }
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true
+        if (micGranted) {
+            startWakeWordServiceSafely()
         } else {
-            wakePermissionLauncher.launch(
-                requiredPermissions.toTypedArray()
+            messages = messages + ChatMessage(
+                sender = "Friday",
+                text = "Microphone permission is required for Hey Friday."
             )
         }
     }
-
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val spoken = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.trim()
+        if (!spoken.isNullOrEmpty()) {
+// Voice input milte hi automatically send hoga
+            sendMessage(overrideQuestion = spoken)
+        }
+    }
+    LaunchedEffect(Unit) {
+        val requiredPermissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requiredPermissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val allGranted = requiredPermissions.all { perm ->
+            ContextCompat.checkSelfPermission(activity, perm) == PackageManager.PERMISSION_GRANTED
+        }
+        if (allGranted) {
+            startWakeWordServiceSafely()
+        } else {
+            permissionsLauncher.launch(requiredPermissions.toTypedArray())
+        }
+    }
     fun startVoiceInput() {
+        stopSpeaking()
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -259,73 +359,42 @@ fun FridayApp(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Friday ko command dein")
         }
-
         try {
             voiceLauncher.launch(intent)
         } catch (e: Exception) {
-            messages = messages + (
-                    "Friday" to "Speech recognition is unavailable."
-                    )
+            messages = messages + ChatMessage(
+                sender = "Friday",
+                text = "Speech recognition service is unavailable on this device."
+            )
         }
     }
-
     LaunchedEffect(voiceTriggerCount) {
         if (voiceTriggerCount > 0) {
             startVoiceInput()
         }
     }
-
-    fun sendMessage() {
-
-        val question = message.trim()
-
-        if (question.isEmpty() || loading) return
-
-        messages = messages + ("You" to question)
-        message = ""
-        loading = true
-
-        scope.launch {
-
-            val localResult = activity.handleLocalCommand(question)
-            val answer = localResult ?: try {
-                askFriday(question)
-            } catch (e: Exception) {
-                "Connection error: ${e.message}"
-            }
-
-            messages = messages + ("Friday" to answer)
-            loading = false
-            speak(answer)
-        }
-    }
-
     MaterialTheme {
-
-        Scaffold { padding ->
-
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+        ) { padding ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
                     .padding(16.dp)
             ) {
-
                 Text(
                     text = "FRIDAY",
                     style = MaterialTheme.typography.headlineLarge
                 )
-
                 Text(
                     text = "Your Personal AI Agent",
                     color = MaterialTheme.colorScheme.primary
                 )
-
                 Spacer(Modifier.height(12.dp))
-
-                Card(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -352,15 +421,14 @@ fun FridayApp(
                                 }
                             )
                         }
-
                         Spacer(Modifier.width(8.dp))
-
                         Button(
                             onClick = {
                                 val opened = AssistantHelper.openDefaultAssistantSettings(activity)
                                 if (!opened) {
-                                    messages = messages + (
-                                        "Friday" to "Open Settings > Apps > Default apps > Digital assistant app and choose Friday."
+                                    messages = messages + ChatMessage(
+                                        sender = "Friday",
+                                        text = "Open Settings > Apps > Default apps > Digital assistant app and choose Friday."
                                     )
                                 }
                             }
@@ -369,22 +437,19 @@ fun FridayApp(
                         }
                     }
                 }
-
                 Spacer(Modifier.height(12.dp))
-
-                Column(
+                LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
                 ) {
-
                     if (messages.isEmpty()) {
-                        Text("Hello! I am Friday. How can I help you?")
+                        item {
+                            Text("Hello! I am Friday. How can I help you?")
+                        }
                     }
-
-                    messages.forEach { (sender, text) ->
-
+                    items(messages, key = { it.id }) { msg ->
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -392,57 +457,51 @@ fun FridayApp(
                         ) {
                             Column(Modifier.padding(12.dp)) {
                                 Text(
-                                    sender,
+                                    text = msg.sender,
                                     style = MaterialTheme.typography.labelLarge
                                 )
                                 Spacer(Modifier.height(4.dp))
-                                Text(text)
+                                Text(text = msg.text)
                             }
                         }
                     }
-
                     if (loading) {
-                        CircularProgressIndicator()
-                        Text("Friday is thinking...")
+                        item {
+                            Row(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator()
+                                Spacer(Modifier.width(12.dp))
+                                Text("Friday is thinking...")
+                            }
+                        }
                     }
                 }
-
+                Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = message,
                     onValueChange = { message = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = {
-                        Text("Ask Friday anything...")
-                    },
+                    placeholder = { Text("Ask Friday anything...") },
                     enabled = !loading
                 )
-
                 Spacer(Modifier.height(8.dp))
-
-                Button(
-                    onClick = { enableWakeWord() },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Enable Hey Friday – Background")
-                }
-
-                Spacer(Modifier.height(8.dp))
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
                         onClick = { startVoiceInput() },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        enabled = !loading
                     ) {
                         Text("Speak")
                     }
-
                     Button(
                         onClick = { sendMessage() },
                         modifier = Modifier.weight(1f),
-                        enabled = !loading
+                        enabled = !loading && message.isNotBlank()
                     ) {
                         Text("Send")
                     }
@@ -451,36 +510,34 @@ fun FridayApp(
         }
     }
 }
-
 suspend fun askFriday(question: String): String {
-
     return withContext(Dispatchers.IO) {
-
-        val connection = URL("$API_URL/agent")
-            .openConnection() as HttpURLConnection
+        val connection = (URL(ApiConfig.FRIDAY_API_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = ApiConfig.CONNECT_TIMEOUT_MS
+            readTimeout = ApiConfig.READ_TIMEOUT_MS
+            doOutput = true
+            doInput = true
+            useCaches = false
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+            if (ApiConfig.FRIDAY_API_KEY.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer ${ApiConfig.FRIDAY_API_KEY}")
+            }
+        }
 
         try {
-
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 15000
-            connection.readTimeout = 180000
-            connection.doOutput = true
-
-            connection.setRequestProperty(
-                "Content-Type",
-                "application/json"
-            )
-
             val payload = JSONObject()
                 .put("message", question)
                 .toString()
+                .toByteArray(Charsets.UTF_8)
 
-            connection.outputStream.use {
-                it.write(payload.toByteArray(Charsets.UTF_8))
+            connection.outputStream.use { output ->
+                output.write(payload)
+                output.flush()
             }
 
             val status = connection.responseCode
-
             val responseStream = if (status in 200..299) {
                 connection.inputStream
             } else {
@@ -488,16 +545,19 @@ suspend fun askFriday(question: String): String {
             }
 
             val responseText = responseStream
-                ?.bufferedReader()
+                ?.bufferedReader(Charsets.UTF_8)
                 ?.use { it.readText() }
-                ?: "Empty server response"
+                .orEmpty()
 
             if (status !in 200..299) {
-                throw Exception(responseText)
+                throw IOException("HTTP $status: ${responseText.take(500)}")
             }
 
-            JSONObject(responseText).getString("reply")
-
+            val reply = JSONObject(responseText).optString("reply").trim()
+            if (reply.isBlank()) {
+                throw IOException("Empty 'reply' field from server.")
+            }
+            reply
         } finally {
             connection.disconnect()
         }

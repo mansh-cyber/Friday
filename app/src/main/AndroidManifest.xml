@@ -2,12 +2,12 @@
 
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-<uses-permission android:name="android.permission.RECORD_AUDIO" />
-<uses-permission android:name="android.permission.INTERNET" />
-<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-<uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <queries>
         <package android:name="com.whatsapp" />
@@ -19,9 +19,9 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
-
     </queries>
 
+    <!-- Note: Production release mein HTTPS lagane ke baad usesCleartextTraffic="false" kar dein -->
     <application
         android:allowBackup="true"
         android:label="Friday"
@@ -33,14 +33,12 @@
             android:label="Friday Speech Recognition"
             android:permission="android.permission.BIND_SPEECH_RECOGNITION"
             android:exported="true">
-
             <intent-filter>
                 <action android:name="android.speech.RecognitionService" />
             </intent-filter>
-
         </service>
 
-		<service
+        <service
             android:name=".WakeWordService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
@@ -49,38 +47,38 @@
             android:name=".FridayVoiceInteractionService"
             android:label="Friday"
             android:permission="android.permission.BIND_VOICE_INTERACTION"
-            android:exported="true"
-            android:process=":interactor">
-
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.service.voice.VoiceInteractionService" />
             </intent-filter>
-
             <meta-data
                 android:name="android.voice_interaction"
                 android:resource="@xml/voice_interaction" />
         </service>
 
-		<service
+        <service
             android:name=".FridayVoiceInteractionSessionService"
             android:label="Friday Session"
             android:permission="android.permission.BIND_VOICE_INTERACTION"
-            android:exported="true"
-            android:process=":session">
-
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.service.voice.VoiceInteractionSessionService" />
             </intent-filter>
         </service>
 
-
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
         </activity>

@@ -1,6 +1,6 @@
-
 package com.friday.ai
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -16,26 +16,25 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
-import android.content.ComponentName
-import android.service.voice.VoiceInteractionService
 
 class WakeWordService : Service() {
 
     companion object {
-        const val ACTION_STOP =
-            "com.friday.ai.STOP_WAKE_WORD"
-
-        const val ACTION_WAKE_WORD_DETECTED =
-            "com.friday.ai.WAKE_WORD_DETECTED"
+        private const val TAG = "FridayWakeWord"
+        const val ACTION_STOP = "com.friday.ai.STOP_WAKE_WORD"
 
         private const val CHANNEL_ID = "friday_wake_channel"
         private const val NOTIFICATION_ID = 7001
@@ -62,7 +61,6 @@ class WakeWordService : Service() {
         flags: Int,
         startId: Int
     ): Int {
-
         if (intent?.action == ACTION_STOP) {
             stopListening()
             stopSelf()
@@ -73,11 +71,12 @@ class WakeWordService : Service() {
             return START_NOT_STICKY
         }
 
-        if (
-            checkSelfPermission(
-                android.Manifest.permission.RECORD_AUDIO
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
         ) {
+            Log.w(TAG, "RECORD_AUDIO permission missing; stopping service")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -86,16 +85,14 @@ class WakeWordService : Service() {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
-                buildNotification(
-                    "Listening for Hey Friday"
-                ),
+                buildNotification("Listening for Hey Friday"),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             )
 
             running.set(true)
             startWakeWordEngine()
-
         } catch (error: Exception) {
+            Log.e(TAG, "Failed to start foreground wake service", error)
             running.set(false)
             stopSelf()
         }
@@ -104,40 +101,32 @@ class WakeWordService : Service() {
     }
 
     private fun startWakeWordEngine() {
-
         worker = thread(
             name = "FridayWakeWord",
             isDaemon = false
         ) {
-
             var spotter: KeywordSpotter? = null
-            var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
+            var stream: OnlineStream? = null
             var recorder: AudioRecord? = null
-			var wakeDetected = false
+            var wakeDetected = false
 
             try {
-                // Yahan explicit permission check add karein taaki Lint error khatam ho jaye
-                if (
-                    androidx.core.content.ContextCompat.checkSelfPermission(
+                if (ContextCompat.checkSelfPermission(
                         this,
-                        android.Manifest.permission.RECORD_AUDIO
+                        Manifest.permission.RECORD_AUDIO
                     ) != PackageManager.PERMISSION_GRANTED
                 ) {
-                    stopSelf()
                     return@thread
                 }
 
                 val model = OnlineModelConfig(
                     transducer = OnlineTransducerModelConfig(
-                        encoder =
-                            "kws/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                        decoder =
-                            "kws/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                        joiner =
-                            "kws/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+                        encoder = "kws/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                        decoder = "kws/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                        joiner = "kws/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
                     ),
                     tokens = "kws/tokens.txt",
-                    numThreads = 2,
+                    numThreads = 4,
                     provider = "cpu",
                     modelType = "zipformer2"
                 )
@@ -149,8 +138,8 @@ class WakeWordService : Service() {
                     ),
                     modelConfig = model,
                     keywordsFile = "kws/keywords.txt",
-                    keywordsScore = 1.0f,
-                    keywordsThreshold = 0.25f
+                    keywordsScore = 1.5f,
+                    keywordsThreshold = 0.15f
                 )
 
                 spotter = KeywordSpotter(
@@ -170,123 +159,99 @@ class WakeWordService : Service() {
                     "Invalid AudioRecord buffer size: $minBuffer"
                 }
 
-                val bufferBytes = maxOf(
-                    minBuffer * 2,
-                    SAMPLE_RATE * 2
-                )
+                val bufferBytes = maxOf(minBuffer * 2, SAMPLE_RATE * 2)
 
                 recorder = AudioRecord.Builder()
-                    .setAudioSource(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION
-                    )
+                    .setAudioSource(MediaRecorder.AudioSource.MIC)
                     .setAudioFormat(
                         AudioFormat.Builder()
                             .setSampleRate(SAMPLE_RATE)
-                            .setChannelMask(
-                                AudioFormat.CHANNEL_IN_MONO
-                            )
-                            .setEncoding(
-                                AudioFormat.ENCODING_PCM_16BIT
-                            )
+                            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .build()
                     )
                     .setBufferSizeInBytes(bufferBytes)
                     .build()
 
-                check(
-                    recorder.state == AudioRecord.STATE_INITIALIZED
-                ) {
+                check(recorder.state == AudioRecord.STATE_INITIALIZED) {
                     "Microphone initialization failed"
                 }
 
                 audioRecord = recorder
                 recorder.startRecording()
 
-
                 val shortBuffer = ShortArray(1600)
 
                 while (running.get()) {
-
-                    val count = recorder.read(
-                        shortBuffer,
-                        0,
-                        shortBuffer.size
-                    )
-
+                    val count = recorder.read(shortBuffer, 0, shortBuffer.size)
                     if (count <= 0) continue
 
                     val samples = FloatArray(count) {
-                        shortBuffer[it] / 32768.0f
+                        ((shortBuffer[it] / 32768.0f) * 1.5f).coerceIn(-1.0f, 1.0f)
                     }
 
-                    stream.acceptWaveform(
-                        samples,
-                        SAMPLE_RATE
-                    )
+                    stream.acceptWaveform(samples, SAMPLE_RATE)
 
-                    while (
-                        running.get() &&
-                        spotter.isReady(stream)
-                    ) {
-
+                    while (running.get() && spotter.isReady(stream)) {
                         spotter.decode(stream)
 
-                        val detected =
-                            spotter.getResult(stream).keyword
+                        val detected = spotter.getResult(stream).keyword
                         if (detected.isNotBlank()) {
-                            android.util.Log.d(
-                                "FridayWakeWord",
-                                "KWS detected keyword: $detected"
-                            )
+                            Log.d(TAG, "KWS detected keyword: $detected")
                         }
 
-                       val normalized = detected
-                            .uppercase()
+                        val normalized = detected
+                            .uppercase(Locale.ROOT)
                             .replace("_", " ")
                             .trim()
-							
-							if (
-                                normalized.contains("HEY") &&
-                                normalized.contains("FRIDAY")
-                            ) {
-                                wakeDetected = true
-                                running.set(false)
-                                spotter.reset(stream)
-                                break
-                            }
+
+                        if (normalized.contains("HEY") && normalized.contains("FRIDAY")) {
+                            wakeDetected = true
+                            running.set(false)
+                            spotter.reset(stream)
+                            break
+                        }
                     }
                 }
-
             } catch (error: Exception) {
-
-                android.util.Log.e(
-                    "FridayWakeWord",
-                    "Wake engine failed",
-                    error
-                )
-
+                Log.e(TAG, "Wake engine failed", error)
             } finally {
-
                 running.set(false)
 
+                // Mic ko sabse pehle release karein taaki SpeechRecognizer ko mic free mile
                 try {
                     recorder?.let {
-                        if (
-                            it.recordingState ==
-                            AudioRecord.RECORDSTATE_RECORDING
-                        ) {
+                        if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                             it.stop()
                         }
                         it.release()
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "AudioRecord release warning", e)
+                }
+                audioRecord = null
+
+                try {
+                    stream?.release()
+                } catch (error: Exception) {
+                    Log.e(TAG, "Stream release failed", error)
                 }
 
-                audioRecord = null
-                stream?.release()
-				if (wakeDetected) {
+                try {
+                    spotter?.release()
+                } catch (error: Exception) {
+                    Log.e(TAG, "KeywordSpotter release failed", error)
+                }
+
+                // Mic aur model release hone ke baad hi assistant session trigger karein
+                if (wakeDetected) {
                     mainHandler.post {
                         onWakeWordDetected()
+                    }
+                } else {
+                    mainHandler.post {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
                     }
                 }
             }
@@ -294,15 +259,10 @@ class WakeWordService : Service() {
     }
 
     private fun onWakeWordDetected() {
+        Log.d(TAG, "HEY FRIDAY DETECTED - Triggering VoiceInteractionService")
 
-        android.util.Log.d(
-            "FridayWakeWord",
-            "HEY FRIDAY DETECTED"
-        )
-
-        val wakeIntent = Intent(
-            FridayVoiceInteractionService.ACTION_WAKE_WORD
-        ).setPackage(packageName)
+        val wakeIntent = Intent(FridayVoiceInteractionService.ACTION_WAKE_WORD)
+            .setPackage(packageName)
 
         sendBroadcast(wakeIntent)
 
@@ -311,21 +271,19 @@ class WakeWordService : Service() {
     }
 
     private fun stopListening() {
-
         running.set(false)
-
         try {
-            audioRecord?.stop()
+            audioRecord?.let {
+                if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    it.stop()
+                }
+            }
         } catch (_: Exception) {
         }
     }
 
     private fun buildNotification(text: String): Notification {
-
-        val stopIntent = Intent(
-            this,
-            WakeWordService::class.java
-        ).apply {
+        val stopIntent = Intent(this, WakeWordService::class.java).apply {
             action = ACTION_STOP
         }
 
@@ -333,17 +291,23 @@ class WakeWordService : Service() {
             this,
             11,
             stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or
-                    PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
             this,
-            CHANNEL_ID
+            12,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Friday is active")
             .setContentText(text)
+            .setContentIntent(contentPendingIntent)
             .setOngoing(true)
             .addAction(
                 android.R.drawable.ic_media_pause,
@@ -352,25 +316,19 @@ class WakeWordService : Service() {
             )
             .build()
     }
-
     private fun createNotificationChannel() {
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Friday Wake Word",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description =
-                    "Notification for Friday background wake word"
+                description = "Notification for Friday background wake word"
             }
-
             getSystemService(NotificationManager::class.java)
-                .createNotificationChannel(channel)
+                ?.createNotificationChannel(channel)
         }
     }
-
     override fun onDestroy() {
         stopListening()
         super.onDestroy()

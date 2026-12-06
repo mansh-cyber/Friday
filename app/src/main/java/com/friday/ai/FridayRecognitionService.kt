@@ -1,6 +1,8 @@
 package com.friday.ai
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -9,8 +11,13 @@ import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
 import android.util.Log
+import androidx.core.content.ContextCompat
 
 class FridayRecognitionService : RecognitionService() {
+
+    companion object {
+        private const val TAG = "FridayRecognition"
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var delegateRecognizer: SpeechRecognizer? = null
@@ -18,6 +25,19 @@ class FridayRecognitionService : RecognitionService() {
     override fun onStartListening(recognizerIntent: Intent, listener: Callback) {
         mainHandler.post {
             cleanupDelegate()
+
+            val micGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (!micGranted) {
+                try {
+                    listener.error(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+                } catch (_: RemoteException) {
+                }
+                return@post
+            }
 
             val externalComponent = AssistantHelper.findExternalRecognitionService(this)
             if (externalComponent == null) {
@@ -94,7 +114,7 @@ class FridayRecognitionService : RecognitionService() {
 
                 recognizer.startListening(recognizerIntent)
             } catch (error: Exception) {
-                Log.e("FridayRecognition", "Failed to delegate recognition", error)
+                Log.e(TAG, "Failed to delegate recognition", error)
                 try {
                     listener.error(SpeechRecognizer.ERROR_CLIENT)
                 } catch (_: RemoteException) {
@@ -123,7 +143,9 @@ class FridayRecognitionService : RecognitionService() {
     }
 
     override fun onDestroy() {
-        cleanupDelegate()
+        mainHandler.post {
+            cleanupDelegate()
+        }
         super.onDestroy()
     }
 
